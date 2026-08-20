@@ -293,6 +293,7 @@ fork(void)
 
   pid = np->pid;
 
+  np->trace_mask = p->trace_mask;
   np->state = RUNNABLE;
 
   release(&np->lock);
@@ -692,4 +693,19 @@ procdump(void)
     printf("%d %s %s", p->pid, state, p->name);
     printf("\n");
   }
+}
+
+// 统计状态不是 UNUSED 的进程数
+uint64
+count_procs(void)
+{
+  struct proc *p;
+  uint64 count = 0;
+
+  for(p = proc; p < &proc[NPROC]; p++) {
+    if(p->state != UNUSED) {
+      count++;
+    }
+  }
+  return count;
 }

@@ -80,3 +80,21 @@ kalloc(void)
     memset((char*)r, 5, PGSIZE); // fill with junk
   return (void*)r;
 }
+
+// 统计空闲内存字节数
+uint64
+count_free_mem(void)
+{
+  struct run *r;
+  uint64 count = 0;
+  
+  acquire(&kmem.lock); // 记得加锁，保证统计时链表不被修改
+  r = kmem.freelist;
+  while(r){
+    count++;
+    r = r->next;
+  }
+  release(&kmem.lock);
+  
+  return count * 4096; // 每个页是 4096 字节 (PGSIZE)
+}

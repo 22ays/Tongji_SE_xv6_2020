@@ -379,23 +379,7 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 int
 copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 {
-  uint64 n, va0, pa0;
-
-  while(len > 0){
-    va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
-      return -1;
-    n = PGSIZE - (srcva - va0);
-    if(n > len)
-      n = len;
-    memmove(dst, (void *)(pa0 + (srcva - va0)), n);
-
-    len -= n;
-    dst += n;
-    srcva = va0 + PGSIZE;
-  }
-  return 0;
+  return copyin_new(pagetable, dst, srcva, len);
 }
 
 // Copy a null-terminated string from user to kernel.
@@ -405,38 +389,126 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 int
 copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 {
-  uint64 n, va0, pa0;
-  int got_null = 0;
+  return copyinstr_new(pagetable, dst, srcva, max);
+}
 
-  while(got_null == 0 && max > 0){
-    va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
-      return -1;
-    n = PGSIZE - (srcva - va0);
-    if(n > max)
-      n = max;
+//递归打印页表的辅助函数
+void
+_vmprint(pagetable_t pagetable, int level)
+{
+  //每个页表页有 512 个页表项 (PTE)
+  for (int i = 0; i < 512; i++) {
+    pte_t pte = pagetable[i];
 
-    char *p = (char *) (pa0 + (srcva - va0));
-    while(n > 0){
-      if(*p == '\0'){
-        *dst = '\0';
-        got_null = 1;
-        break;
-      } else {
-        *dst = *p;
+    if (pte & PTE_V) {
+      for (int j = 0; j < level; j++) {
+        if (j == 0) printf(".. ");
+        else printf(".. ");
       }
-      --n;
-      --max;
-      p++;
-      dst++;
-    }
 
-    srcva = va0 + PGSIZE;
+      uint64 pa = PTE2PA(pte);
+      printf("%d: pte %p pa %p\n", i, pte, pa);
+
+      if ((pte & (PTE_R | PTE_W | PTE_X)) == 0) {
+        uint64 child = PTE2PA(pte);
+        _vmprint((pagetable_t)child, level + 1);
+      }
+    }
   }
-  if(got_null){
-    return 0;
-  } else {
-    return -1;
+}
+
+// 暴露给外部调用的主函数
+void
+vmprint(pagetable_t pagetable)
+{
+  printf("page table %p\n", pagetable);
+  _vmprint(pagetable, 1);
+}
+
+void
+uvmmap(pagetable_t pagetable, uint64 va, uint64 pa, uint64 sz, int perm)
+{
+  if(mappages(pagetable, va, sz, pa, perm) != 0)
+    panic("uvmmap");
+}
+
+// 核心函数：为进程创建私人内核页表
+pagetable_t
+proc_kpagetable(struct proc *p)
+{
+  pagetable_t kpt = uvmcreate(); // 分配一个物理页作为根页表
+  if (kpt == 0) return 0;
+
+  // 将全局内核页表里的映射都搬过来（除了栈）
+  // 参考 kvminit() 函数里的代码
+  uvmmap(kpt, UART0, UART0, PGSIZE, PTE_R | PTE_W);
+  uvmmap(kpt, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+  uvmmap(kpt, PLIC, PLIC, 0x400000, PTE_R | PTE_W);
+  uvmmap(kpt, KERNBASE, KERNBASE, (uint64)etext-KERNBASE, PTE_R | PTE_X);
+  uvmmap(kpt, (uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
+  uvmmap(kpt, TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);
+
+  return kpt;
+}
+
+// 递归释放页表，但不释放叶子节点指向的内容
+void
+proc_free_kpagetable(pagetable_t kpt)
+{
+  // 遍历页表的 512 个项
+  for(int i = 0; i < 512; i++){
+    pte_t pte = kpt[i];
+    
+    // 如果该项有效 (PTE_V)
+    if(pte & PTE_V){
+      // 如果这是一个指向下一级页表的中间节点
+      if((pte & (PTE_R|PTE_W|PTE_X)) == 0){
+        proc_free_kpagetable((pagetable_t)PTE2PA(pte));
+      }
+      // 无论它是中间节点还是叶子节点，都把这一项清零
+      kpt[i] = 0;
+    }
   }
+  // 最后释放当前页表页本身的物理内存
+  kfree((void*)kpt);
+}
+
+// 将用户页表 upt 中的 [old_sz, new_sz] 范围映射到内核页表 kpt
+int
+kvmcopyu(pagetable_t kpt, pagetable_t upt, uint64 old_sz, uint64 new_sz)
+{
+  pte_t *pte;
+  uint64 pa, i;
+  uint flags;
+
+  // 1. 检查是否超过 PLIC 限制（实验要求的安全边界）
+  if (new_sz >= PLIC) return -1;
+
+  // 2. 按页遍历
+  old_sz = PGROUNDUP(old_sz);
+  for (i = old_sz; i < new_sz; i += PGSIZE) {
+    if ((pte = walk(upt, i, 0)) == 0) panic("kvmcopyu: pte should exist");
+    if ((*pte & PTE_V) == 0) panic("kvmcopyu: page not present");
+    
+    pa = PTE2PA(*pte);
+    // 关键：获取原有权限，但必须清除 PTE_U
+    flags = (PTE_FLAGS(*pte)) & (~PTE_U);
+
+    if (mappages(kpt, i, PGSIZE, pa, flags) != 0) {
+      goto bad;
+    }
+  }
+  return 0;
+
+bad:
+  kvmdeallocu(kpt, old_sz, i);
+  return -1;
+}
+
+// 对应的解除映射函数
+void
+kvmdeallocu(pagetable_t kpt, uint64 old_sz, uint64 new_sz)
+{
+  if (PGROUNDUP(new_sz) <= PGROUNDUP(old_sz)) return;
+  uvmunmap(kpt, PGROUNDUP(old_sz), (PGROUNDUP(new_sz) - PGROUNDUP(old_sz)) / PGSIZE, 0);
 }

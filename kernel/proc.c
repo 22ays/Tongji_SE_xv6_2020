@@ -102,10 +102,26 @@ allocproc(void)
       release(&p->lock);
     }
   }
+
   return 0;
 
 found:
   p->pid = allocpid();
+
+  // 1. 生成私人内核页表
+  p->kpagetable = proc_kpagetable(p);
+  if(p->kpagetable == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+
+  // 2. 把该进程的内核栈映射到私人内核页表中。
+  //    物理页在 procinit() 里已分配并映射进全局内核页表，
+  //    这里用 kvmpa() 取回同一物理页复用（栈地址 KSTACK(i) 是固定的）。
+  uint64 va = KSTACK((int)(p - proc));
+  uvmmap(p->kpagetable, va, kvmpa(va), PGSIZE, PTE_R | PTE_W);
+  // p->kstack 已在 procinit() 里设置为 va（虚拟地址）
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -139,6 +155,15 @@ freeproc(struct proc *p)
   if(p->trapframe)
     kfree((void*)p->trapframe);
   p->trapframe = 0;
+
+  // 释放私人内核页表。
+  // 内核栈的物理页不在这里释放：它在 procinit() 里一次性分配，
+  // 由全局内核页表持有，供该进程槽位反复复用。
+  if(p->kpagetable) {
+    proc_free_kpagetable(p->kpagetable);
+  }
+  p->kpagetable = 0;
+
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
@@ -220,6 +245,7 @@ userinit(void)
   // and data into it.
   uvminit(p->pagetable, initcode, sizeof(initcode));
   p->sz = PGSIZE;
+  kvmcopyu(p->kpagetable, p->pagetable, 0, p->sz);
 
   // prepare for the very first "return" from kernel to user.
   p->trapframe->epc = 0;      // user program counter
@@ -243,11 +269,23 @@ growproc(int n)
 
   sz = p->sz;
   if(n > 0){
-    if((sz = uvmalloc(p->pagetable, sz, sz + n)) == 0) {
+    // 检查 PLIC 限制
+    if(sz + n >= PLIC) return -1;
+
+    //增加用户内存
+    if((sz = uvmalloc(p->pagetable, sz, sz + n)) == 0)
+      return -1;
+    
+    //同步到内核页表
+    if(kvmcopyu(p->kpagetable, p->pagetable, p->sz, sz) != 0){
+      // 如果同步失败，要把刚才 uvmalloc 申请的那段用户内存释放掉
+      uvmdealloc(p->pagetable, sz, p->sz);
       return -1;
     }
   } else if(n < 0){
+    // 缩减内存比较简单，直接双向缩减即可
     sz = uvmdealloc(p->pagetable, sz, sz + n);
+    kvmdeallocu(p->kpagetable, sz, p->sz);
   }
   p->sz = sz;
   return 0;
@@ -274,6 +312,13 @@ fork(void)
     return -1;
   }
   np->sz = p->sz;
+  if(kvmcopyu(np->kpagetable, np->pagetable, 0, np->sz) != 0){
+    // 如果失败，必须调用 freeproc 把刚才 uvmcopy 申请的内存
+    // 以及 allocproc 申请的 kstack、kpagetable 全放掉
+    freeproc(np); 
+    release(&np->lock);
+    return -1;
+  }
 
   np->parent = p;
 
@@ -473,12 +518,14 @@ scheduler(void)
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+        w_satp(MAKE_SATP(p->kpagetable));
+        sfence_vma(); // 刷新 TLB
+
         swtch(&c->context, &p->context);
+        
+        kvminithart(); 
 
-        // Process is done running for now.
-        // It should have changed its p->state before coming back.
         c->proc = 0;
-
         found = 1;
       }
       release(&p->lock);

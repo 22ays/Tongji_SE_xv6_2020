@@ -179,6 +179,21 @@ int             copyout(pagetable_t, uint64, char *, uint64);
 int             copyin(pagetable_t, char *, uint64, uint64);
 int             copyinstr(pagetable_t, char *, uint64, uint64);
 
+void            vmprint(pagetable_t);
+pagetable_t     proc_kpagetable(struct proc *);
+void            uvmmap(pagetable_t, uint64, uint64, uint64, int);
+void            proc_free_kpagetable(pagetable_t);
+int             kvmcopyu(pagetable_t, pagetable_t, uint64, uint64);
+void            kvmdeallocu(pagetable_t, uint64, uint64);
+int             copyin_new(pagetable_t, char *, uint64, uint64);
+int             copyinstr_new(pagetable_t, char *, uint64, uint64);
+
+void            vmprint(pagetable_t);
+int             copyin_new(pagetable_t, char *, uint64, uint64);
+int             copyinstr_new(pagetable_t, char *, uint64, uint64);
+int             kvmcopyu(pagetable_t, pagetable_t, uint64, uint64);
+void            kvmdeallocu(pagetable_t, uint64, uint64);
+
 // plic.c
 void            plicinit(void);
 void            plicinithart(void);

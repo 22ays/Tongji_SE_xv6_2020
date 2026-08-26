@@ -58,6 +58,8 @@ sys_sleep(void)
   int n;
   uint ticks0;
 
+  backtrace(); 
+
   if(argint(0, &n) < 0)
     return -1;
   acquire(&tickslock);
@@ -94,4 +96,32 @@ sys_uptime(void)
   xticks = ticks;
   release(&tickslock);
   return xticks;
+}
+
+// 设置闹钟
+uint64
+sys_sigalarm(void)
+{
+  int ticks;
+  uint64 handler;
+  if(argint(0, &ticks) < 0 || argaddr(1, &handler) < 0)
+    return -1;
+  
+  struct proc *p = myproc();
+  p->alarm_interval = ticks;
+  p->alarm_handler = (void(*)())handler;
+  p->alarm_ticks = 0; // 重置计数器
+  return 0;
+}
+
+// 闹钟函数执行完后，用来恢复现场
+uint64
+sys_sigreturn(void)
+{
+  struct proc *p = myproc();
+  // 核心：把备份的 trapframe 还原回去
+  memmove(p->trapframe, p->alarm_tf, sizeof(struct trapframe));
+  // 恢复完后，允许下一次闹钟触发
+  p->alarm_executing = 0;
+  return 0;
 }

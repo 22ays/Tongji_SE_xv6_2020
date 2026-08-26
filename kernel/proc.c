@@ -121,12 +121,26 @@ found:
     return 0;
   }
 
+  if((p->alarm_tf = (struct trapframe *)kalloc()) == 0){
+    freeproc(p); // 如果分配失败，直接走释放流程
+    release(&p->lock);
+    return 0;
+  }
+
+  // 3. 初始化闹钟相关的字段为 0
+  p->alarm_interval = 0;
+  p->alarm_handler = 0;
+  p->alarm_ticks = 0;
+  p->alarm_executing = 0;
+
   // Set up new context to start executing at forkret,
   // which returns to user space.
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+
+  
   return p;
 }
 
@@ -139,6 +153,17 @@ freeproc(struct proc *p)
   if(p->trapframe)
     kfree((void*)p->trapframe);
   p->trapframe = 0;
+
+  if(p->alarm_tf)
+    kfree((void*)p->alarm_tf); // 释放闹钟备份占用的物理页
+  p->alarm_tf = 0;
+
+  // 顺便把状态也重置了
+  p->alarm_interval = 0;
+  p->alarm_handler = 0;
+  p->alarm_ticks = 0;
+  p->alarm_executing = 0;
+  
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;

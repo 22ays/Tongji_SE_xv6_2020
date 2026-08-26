@@ -77,8 +77,23 @@ usertrap(void)
     exit(-1);
 
   // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2)
-    yield();
+  if(which_dev == 2) {
+    if(p->alarm_interval > 0) { // 如果设置了闹钟间隔
+      p->alarm_ticks++;
+      // 时间到了，且当前没有正在运行 handler（防止死循环/重入）
+      if(p->alarm_ticks >= p->alarm_interval && p->alarm_executing == 0) {
+        // 1. 记录正在执行
+        p->alarm_executing = 1;
+        // 2. 备份当前的 trapframe（所有寄存器现场）到 alarm_tf
+        memmove(p->alarm_tf, p->trapframe, sizeof(struct trapframe));
+        // 3. 修改下一次回到用户态的指令地址 (epc)，强制跳转到 handler
+        p->trapframe->epc = (uint64)p->alarm_handler;
+        // 4. 重置计数
+        p->alarm_ticks = 0;
+      }
+    }
+    yield(); // 别忘了保留原本的 yield()，这保证了进程切换
+  }
 
   usertrapret();
 }

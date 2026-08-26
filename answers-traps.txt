@@ -1,0 +1,27 @@
+1. Which registers contain arguments to functions? For example, which register holds 13 in main's call to printf?
+Answer: RISC-V uses registers a0 through a7 to pass arguments to functions. In the call to printf within main, the constant 13 is passed in register a2 (the third argument, where a0 holds the format string address and a1 holds the result of f(8)+1).
+
+2. Where is the call to function f in the assembly code for main? Where is the call to g? (Hint: the compiler may inline functions.)
+Answer: There are no explicit calls to functions f or g in main. The compiler has inlined these functions. It pre-calculated the result of f(8)+1 as 12 at compile-time and used an immediate load instruction (li a1, 12).
+
+3. At what address is the function printf located?
+Answer: By searching for <printf>: in user/call.asm, the function is located at address 0x630 (Please verify this address in your specific call.asm file).
+
+4. What value is in the register ra just after the jalr to printf in main?
+Answer: The ra (return address) register will contain the address of the instruction immediately following the jalr call to printf. In main, if the jalr is at 0x30, ra will contain 0x34.
+
+5. Run the following code:
+   unsigned int i = 0x00646c72;
+   printf("H%x Wo%s", 57616, &i);
+   What is the output?
+Answer: The output is "He110 World". 
+Explanation: 
+- 57616 is 0xe110 in hexadecimal, so "H%x" prints "He110".
+- The integer i (0x00646c72) is stored in memory in little-endian format as bytes: 72 6c 64 00. 
+- In ASCII, 0x72 is 'r', 0x6c is 'l', 0x64 is 'd', and 0x00 is the null terminator. 
+- Therefore, "Wo%s" prints "World".
+If the RISC-V were big-endian, i would need to be set to 0x726c6400 to produce the same string output. 57616 (0xe110) would not need to change because it is passed as a value in a register, not interpreted as a string from memory bytes.
+
+6. In the following code, what is going to be printed after 'y='? Why does this happen?
+   printf("x=%d y=%d", 3);
+Answer: It will print "x=3 y=" followed by whatever random/garbage value happens to be in the a2 register at that moment. This happens because printf expects the second integer argument in register a2, but since the code only provided one argument (3, placed in a1), printf reads the uninitialized value currently held in a2.

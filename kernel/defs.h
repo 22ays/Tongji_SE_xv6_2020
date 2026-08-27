@@ -63,6 +63,9 @@ void            ramdiskrw(struct buf*);
 void*           kalloc(void);
 void            kfree(void *);
 void            kinit(void);
+void            incref(uint64);           // 增加引用计数
+int             getref(uint64);           // 获取引用计数
+void            decref(uint64);           // 减少引用计数（不释放内存）
 
 // log.c
 void            initlog(int, struct superblock*);
@@ -171,6 +174,8 @@ uint64          walkaddr(pagetable_t, uint64);
 int             copyout(pagetable_t, uint64, char *, uint64);
 int             copyin(pagetable_t, char *, uint64, uint64);
 int             copyinstr(pagetable_t, char *, uint64, uint64);
+uint64          cow_handler(pagetable_t, uint64);
+void            usertrap(void);
 
 // plic.c
 void            plicinit(void);

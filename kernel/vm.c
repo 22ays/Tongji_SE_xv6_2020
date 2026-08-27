@@ -305,28 +305,41 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 // physical memory.
 // returns 0 on success, -1 on failure.
 // frees any allocated pages on failure.
+// kernel/vm.c
+
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 {
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
       panic("uvmcopy: pte should exist");
     if((*pte & PTE_V) == 0)
       panic("uvmcopy: page not present");
+    
     pa = PTE2PA(*pte);
+    
+    // --- 核心逻辑 ---
+    // 1. 获取原页面的权限
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
+
+    // 2. 如果页面是可写的 (PTE_W)，则清除 PTE_W 并打上 PTE_COW 标记
+    if(flags & PTE_W) {
+      flags = (flags & ~PTE_W) | PTE_COW;
+      // 同时更新父进程的页表项，使其也变为只读+COW
+      *pte = PA2PTE(pa) | flags;
+    }
+
+    // 3. 将父进程的物理页映射到子进程，使用刚才修改后的权限
+    if(mappages(new, i, PGSIZE, pa, flags) != 0){
       goto err;
     }
+    
+    // 4. 关键：增加该物理页的引用计数
+    incref(pa);
   }
   return 0;
 
@@ -334,7 +347,6 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   uvmunmap(new, 0, i / PGSIZE, 1);
   return -1;
 }
-
 // mark a PTE invalid for user access.
 // used by exec for the user stack guard page.
 void
@@ -358,12 +370,14 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
-      return -1;
+    pa0 = cow_handler(pagetable, va0);
+    if(pa0 == 0) {
+        pa0 = walkaddr(pagetable, va0);
+    }
+    if(pa0 == 0) return -1;
+
     n = PGSIZE - (dstva - va0);
-    if(n > len)
-      n = len;
+    if(n > len) n = len;
     memmove((void *)(pa0 + (dstva - va0)), src, n);
 
     len -= n;
@@ -439,4 +453,34 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   } else {
     return -1;
   }
+}
+
+uint64
+cow_handler(pagetable_t pagetable, uint64 va) {
+  if(va >= MAXVA) return 0;
+  
+  pte_t *pte = walk(pagetable, va, 0);
+  if(pte == 0 || !(*pte & PTE_V) || !(*pte & PTE_U) || !(*pte & PTE_COW))
+    return 0;
+
+  uint64 pa = PTE2PA(*pte);
+  
+  if(getref(pa) == 1) {
+    *pte = (*pte | PTE_W) & ~PTE_COW;
+    return pa;
+  }
+
+  char *mem = kalloc();
+  if(mem == 0) return 0;
+  
+  memmove(mem, (char*)pa, PGSIZE);
+  
+  uint64 flags = PTE_FLAGS(*pte);
+  flags |= PTE_W;
+  flags &= ~PTE_COW;
+
+  *pte = PA2PTE(mem) | flags;
+
+  kfree((void*)pa); 
+  return (uint64)mem;
 }

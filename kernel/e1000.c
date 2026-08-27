@@ -95,14 +95,31 @@ e1000_init(uint32 *xregs)
 int
 e1000_transmit(struct mbuf *m)
 {
-  //
-  // Your code here.
-  //
-  // the mbuf contains an ethernet frame; program it into
-  // the TX descriptor ring so that the e1000 sends it. Stash
-  // a pointer so that it can be freed after sending.
-  //
-  
+  acquire(&e1000_lock);
+
+  // TDT points at the descriptor the hardware will process next. If its
+  // status doesn't have the "descriptor done" bit set, the ring is full and
+  // the previous packet in this slot hasn't been sent yet.
+  uint32 tail = regs[E1000_TDT];
+  if((tx_ring[tail].status & E1000_TXD_STAT_DD) == 0){
+    release(&e1000_lock);
+    return -1;
+  }
+
+  if(tx_mbufs[tail])
+    mbuffree(tx_mbufs[tail]);
+
+  // Program the descriptor with the new frame and remember the mbuf so it can
+  // be freed once the hardware signals completion.
+  tx_ring[tail].addr = (uint64)m->head;
+  tx_ring[tail].length = m->len;
+  tx_ring[tail].cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS;
+  tx_mbufs[tail] = m;
+
+  // Advance the tail pointer, wrapping around the end of the ring.
+  regs[E1000_TDT] = (tail + 1) % TX_RING_SIZE;
+
+  release(&e1000_lock);
   return 0;
 }
 
@@ -110,11 +127,37 @@ static void
 e1000_recv(void)
 {
   //
-  // Your code here.
-  //
   // Check for packets that have arrived from the e1000
   // Create and deliver an mbuf for each packet (using net_rx()).
   //
+  // The receiver can have queued several packets at once. RDT points at the
+  // last descriptor we handed back to the hardware, so the next one to
+  // inspect is RDT+1 (wrapping around the ring).
+  while(1){
+    uint32 idx = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
+
+    // No "descriptor done" bit means there are no more packets for now.
+    if((rx_ring[idx].status & E1000_RXD_STAT_DD) == 0)
+      break;
+
+    // The hardware has DMA'd a packet into this mbuf's backing store. Set its
+    // length to what the descriptor reports and hand it to the network stack,
+    // which takes ownership (and eventually frees) the mbuf.
+    struct mbuf *m = rx_mbufs[idx];
+    m->len = rx_ring[idx].length;
+    net_rx(m);
+
+    // Replace the consumed buffer with a fresh one and hand the descriptor
+    // back to the hardware, clearing the status so it can be reused.
+    struct mbuf *nbuf = mbufalloc(0);
+    if(nbuf == 0)
+      panic("e1000_recv");
+    rx_mbufs[idx] = nbuf;
+    rx_ring[idx].addr = (uint64)nbuf->head;
+    rx_ring[idx].status = 0;
+
+    regs[E1000_RDT] = idx;
+  }
 }
 
 void

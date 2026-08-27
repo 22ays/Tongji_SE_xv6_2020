@@ -25,12 +25,26 @@ barrier_init(void)
 static void 
 barrier()
 {
-  // YOUR CODE HERE
-  //
-  // Block until all threads have called barrier() and
-  // then increment bstate.round.
-  //
-  
+  //获取互斥锁
+  pthread_mutex_lock(&bstate.barrier_mutex);
+
+  //当前轮次到达的线程数加1
+  bstate.nthread++;
+
+  if (bstate.nthread < nthread) {
+    //不是最后一个到达的，进入休眠
+    pthread_cond_wait(&bstate.barrier_cond, &bstate.barrier_mutex);
+  } else {
+    //最后一个线程到达
+    bstate.round++;     // 进入下一轮
+    bstate.nthread = 0; // 重置计数器
+    
+    // 唤醒所有在该条件变量上休眠的线程
+    pthread_cond_broadcast(&bstate.barrier_cond);
+  }
+
+  //释放互斥锁
+  pthread_mutex_unlock(&bstate.barrier_mutex);
 }
 
 static void *

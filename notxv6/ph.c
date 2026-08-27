@@ -5,8 +5,10 @@
 #include <pthread.h>
 #include <sys/time.h>
 
-#define NBUCKET 5
-#define NKEYS 100000
+#define NBUCKET 1009
+#define NKEYS 400000
+
+pthread_mutex_t locks[NBUCKET];
 
 struct entry {
   int key;
@@ -40,19 +42,11 @@ void put(int key, int value)
 {
   int i = key % NBUCKET;
 
-  // is the key already present?
-  struct entry *e = 0;
-  for (e = table[i]; e != 0; e = e->next) {
-    if (e->key == key)
-      break;
-  }
-  if(e){
-    // update the existing key.
-    e->value = value;
-  } else {
-    // the new is new.
-    insert(key, value, &table[i], table[i]);
-  }
+  pthread_mutex_lock(&locks[i]); // 锁住当前 key 对应的桶
+
+  insert(key, value, &table[i], table[i]);
+
+  pthread_mutex_unlock(&locks[i]);
 }
 
 static struct entry*
@@ -115,6 +109,10 @@ main(int argc, char *argv[])
     keys[i] = random();
   }
 
+  // 初始化 NBUCKET 个互斥锁
+  for(int i = 0; i < NBUCKET; i++){
+    pthread_mutex_init(&locks[i], NULL);
+  }
   //
   // first the puts
   //

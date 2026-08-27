@@ -1,0 +1,9 @@
+Why are there missing keys with 2 threads, but not with 1 thread?
+Answer: 
+Consider two threads (T1 and T2) calling put() with keys that hash to the same bucket. 
+1. T1 and T2 both read the current head pointer of the same bucket list (e.g., table[i]).
+2. T1 creates a new node, sets its next pointer to the old head, and prepares to update table[i].
+3. T2 does the same, setting its new node's next pointer to the same old head.
+4. T1 updates table[i] to its new node.
+5. T2 also updates table[i] to its new node, overwriting T1's update.
+The node inserted by T1 is now lost because T2's node replaced it as the head, and both point to the same original next node.

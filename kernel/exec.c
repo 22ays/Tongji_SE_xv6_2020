@@ -108,6 +108,17 @@ exec(char *path, char **argv)
       last = s+1;
   safestrcpy(p->name, last, sizeof(p->name));
     
+  // Unmap any memory-mapped regions and close their files: exec() replaces
+  // the whole address space, and the old page table must contain no leaf
+  // PTEs above oldsz when proc_freepagetable() runs.
+  for(i = 0; i < NVMA; i++){
+    if(p->vmas[i].valid){
+      vma_unmap(p, &p->vmas[i], p->vmas[i].addr, p->vmas[i].len);
+      fileclose(p->vmas[i].f);
+      p->vmas[i].valid = 0;
+    }
+  }
+
   // Commit to the user image.
   oldpagetable = p->pagetable;
   p->pagetable = pagetable;

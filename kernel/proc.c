@@ -5,9 +5,11 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
-
+#include "sleeplock.h" 
+#include "fcntl.h"
+#include "fs.h"
+#include "file.h"
 struct cpu cpus[NCPU];
-
 struct proc proc[NPROC];
 
 struct proc *initproc;
@@ -133,6 +135,9 @@ found:
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
+
+  // No memory-mapped regions yet.
+  memset(p->vmas, 0, sizeof(p->vmas));
 
   return p;
 }
@@ -298,6 +303,13 @@ fork(void)
 
   safestrcpy(np->name, p->name, sizeof(p->name));
 
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].valid){
+      memmove(&np->vmas[i], &p->vmas[i], sizeof(struct vma));
+      filedup(p->vmas[i].f);
+    }
+  }
+
   pid = np->pid;
 
   np->state = RUNNABLE;
@@ -340,6 +352,14 @@ void
 exit(int status)
 {
   struct proc *p = myproc();
+
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].valid){
+      vma_unmap(p, &p->vmas[i], p->vmas[i].addr, p->vmas[i].len);
+      fileclose(p->vmas[i].f);
+      p->vmas[i].valid = 0;
+    }
+  }
 
   if(p == initproc)
     panic("init exiting");
@@ -699,5 +719,32 @@ procdump(void)
       state = "???";
     printf("%d %s %s", p->pid, state, p->name);
     printf("\n");
+  }
+}
+
+// Unmap the pages in [addr, addr+len) of a memory-mapped region, writing
+// back dirty pages of MAP_SHARED mappings to the file first. The caller is
+// responsible for updating the VMA's bookkeeping (shrinking or freeing it)
+// and for closing v->f.
+void
+vma_unmap(struct proc *p, struct vma *v, uint64 addr, uint64 len)
+{
+  uint64 a;
+  pte_t *pte;
+
+  for(a = PGROUNDDOWN(addr); a < addr + len; a += PGSIZE){
+    pte = walk(p->pagetable, a, 0);
+    if(pte == 0 || (*pte & PTE_V) == 0)
+      continue;
+    if((v->flags & MAP_SHARED) && (*pte & PTE_D)){
+      uint64 pa = PTE2PA(*pte);
+      uint off = v->offset + (a - v->addr);
+      begin_op();
+      ilock(v->f->ip);
+      writei(v->f->ip, 0, pa, off, PGSIZE);
+      iunlock(v->f->ip);
+      end_op();
+    }
+    uvmunmap(p->pagetable, a, 1, 1);
   }
 }

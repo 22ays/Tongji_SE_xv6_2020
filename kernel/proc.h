@@ -82,6 +82,19 @@ struct trapframe {
 
 enum procstate { UNUSED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+#define NVMA 16
+
+// A memory-mapped region, established by mmap().
+struct vma {
+  int valid;          // is this slot in use?
+  uint64 addr;        // starting virtual address
+  uint64 len;         // length in bytes
+  int prot;           // protection bits (PROT_READ, PROT_WRITE)
+  int flags;          // MAP_SHARED or MAP_PRIVATE
+  struct file *f;     // the mapped file
+  uint64 offset;      // file offset
+};
+
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -103,4 +116,6 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  struct vma vmas[NVMA];
 };
+

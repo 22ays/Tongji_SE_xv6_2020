@@ -8,6 +8,7 @@
 #include "riscv.h"
 #include "defs.h"
 #include "param.h"
+#include "memlayout.h"
 #include "stat.h"
 #include "spinlock.h"
 #include "proc.h"
@@ -482,5 +483,126 @@ sys_pipe(void)
     fileclose(wf);
     return -1;
   }
+  return 0;
+}
+
+uint64
+sys_mmap(void)
+{
+  uint64 addr;
+  int len, prot, flags, fd, offset;
+  struct file *f;
+  struct proc *p = myproc();
+  struct vma *v = 0;
+  uint64 base, maplen;
+  int i;
+
+  if(argaddr(0, &addr) < 0 || argint(1, &len) < 0 || argint(2, &prot) < 0 ||
+     argint(3, &flags) < 0 || argfd(4, &fd, &f) < 0 || argint(5, &offset) < 0)
+    return -1;
+
+  if(len <= 0)
+    return -1;
+  if((prot & PROT_READ) && !f->readable)
+    return -1;
+  if((prot & PROT_WRITE) && !f->writable && (flags & MAP_SHARED))
+    return -1;
+
+  // Find a free VMA slot.
+  for(i = 0; i < NVMA; i++){
+    if(!p->vmas[i].valid){
+      v = &p->vmas[i];
+      break;
+    }
+  }
+  if(v == 0)
+    return -1;
+
+  // Choose a virtual address. Grow downward from just below TRAPFRAME so
+  // that mapped regions never collide with the heap and are not copied by
+  // fork()'s uvmcopy (which copies only [0, p->sz)).
+  base = TRAPFRAME;
+  for(i = 0; i < NVMA; i++){
+    if(p->vmas[i].valid && p->vmas[i].addr < base)
+      base = p->vmas[i].addr;
+  }
+  maplen = PGROUNDUP((uint64)len);
+  base = PGROUNDDOWN(base - maplen);
+  if(base < PGROUNDUP(p->sz))
+    return -1;
+
+  v->valid = 1;
+  v->addr = base;
+  v->len = len;
+  v->prot = prot;
+  v->flags = flags;
+  v->f = filedup(f);
+  v->offset = offset;
+
+  return base;
+}
+
+uint64
+sys_munmap(void)
+{
+  uint64 addr;
+  int len;
+  struct proc *p = myproc();
+  struct vma *v = 0;
+  int i;
+
+  if(argaddr(0, &addr) < 0 || argint(1, &len) < 0)
+    return -1;
+
+  if(len <= 0)
+    return -1;
+
+  for(i = 0; i < NVMA; i++){
+    if(p->vmas[i].valid && addr >= p->vmas[i].addr && addr < p->vmas[i].addr + p->vmas[i].len){
+      v = &p->vmas[i];
+      break;
+    }
+  }
+  if(v == 0)
+    return -1;
+
+  // Write back dirty shared pages and unmap the range.
+  vma_unmap(p, v, addr, (uint64)len);
+
+  // Update the VMA to reflect the unmapped range.
+  if(addr == v->addr && (uint64)len == v->len){
+    // Whole mapping removed.
+    fileclose(v->f);
+    v->valid = 0;
+  } else if(addr == v->addr){
+    // Removed from the front.
+    v->addr += len;
+    v->len -= len;
+    v->offset += len;
+  } else if(addr + len == v->addr + v->len){
+    // Removed from the back.
+    v->len -= len;
+  } else {
+    // Removed from the middle: split the VMA into two.
+    int j;
+    struct vma *nv = 0;
+    for(j = 0; j < NVMA; j++){
+      if(!p->vmas[j].valid){
+        nv = &p->vmas[j];
+        break;
+      }
+    }
+    if(nv != 0){
+      nv->valid = 1;
+      nv->addr = addr + len;
+      nv->len = (v->addr + v->len) - (addr + len);
+      nv->prot = v->prot;
+      nv->flags = v->flags;
+      nv->f = filedup(v->f);
+      nv->offset = v->offset + (nv->addr - v->addr);
+      v->len = addr - v->addr;
+    }
+  }
+
   return 0;
 }

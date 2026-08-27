@@ -37,6 +37,8 @@ void
 usertrap(void)
 {
   int which_dev = 0;
+  uint64 scause = r_scause(); 
+  struct proc *p = myproc();
 
   if((r_sstatus() & SSTATUS_SPP) != 0)
     panic("usertrap: not from user mode");
@@ -45,7 +47,7 @@ usertrap(void)
   // since we're now in the kernel.
   w_stvec((uint64)kernelvec);
 
-  struct proc *p = myproc();
+  
   
   // save user program counter.
   p->trapframe->epc = r_sepc();
@@ -67,7 +69,28 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else {
+  } 
+   else if(scause == 13 || scause == 15){
+    // scause 13 是读取异常，15 是写入异常
+    uint64 va = r_stval(); // 获取触发异常的虚拟地址
+    if(va >= p->sz || va < PGROUNDDOWN(p->trapframe->sp)){
+          p->killed = 1;
+        } else {
+          uint64 ka = PGROUNDDOWN(va);
+          char *mem = kalloc();
+          if(mem == 0){
+            p->killed = 1;
+          } else {
+            memset(mem, 0, PGSIZE);
+            if(mappages(p->pagetable, ka, PGSIZE, (uint64)mem, PTE_W|PTE_U|PTE_R) != 0){
+              kfree(mem);
+              p->killed = 1;
+            }
+          }
+        }
+  }
+  
+  else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
     p->killed = 1;

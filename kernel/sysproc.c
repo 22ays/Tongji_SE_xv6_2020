@@ -41,17 +41,22 @@ sys_wait(void)
 uint64
 sys_sbrk(void)
 {
-  int addr;
   int n;
+  uint64 addr;
+  struct proc *p = myproc();
 
-  if(argint(0, &n) < 0)
-    return -1;
-  addr = myproc()->sz;
-  if(growproc(n) < 0)
-    return -1;
+  if(argint(0, &n) < 0) return -1;
+  addr = p->sz;
+
+  if(n > 0){
+    p->sz += n; // Lazy 增加
+  } else if(n < 0){
+    // 如果是减少内存，立即释放物理页
+    p->sz = uvmdealloc(p->pagetable, p->sz, p->sz + n);
+  }
+  
   return addr;
 }
-
 uint64
 sys_sleep(void)
 {
